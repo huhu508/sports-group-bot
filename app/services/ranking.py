@@ -175,3 +175,50 @@ def format_leaderboards(rankings: dict, title: str, with_active_days: bool = Fal
             f"\n\n📅 运动天数排行\n{_fmt_rank(rankings.get('active_days', []), '天', '{:.0f}')}"
         )
     return "".join(parts)
+
+
+def member_distance_totals(
+    session: Session | None = None,
+    *,
+    bound_only: bool = True,
+) -> list[tuple[str, str, float, int]]:
+    """按成员聚合「累计里程 + 有运动数据的天数」（管理员「总里程」命令的数据源）。
+
+    数据源是 daily_record 明细，受 db.retention 清理约束（默认保留 365 天）——统计窗口是
+    「仍留存的记录」，不是入群至今的绝对总量，展示文案必须如实说明，避免管理员误读。
+    bound_only=True 只统计已绑定平台（Member.platform 非空）的成员；截图成员另算。
+
+    返回 [(qq, 显示昵称, 累计里程 km, 运动天数)]，按里程降序、同里程按天数降序、再按昵称。
+    """
+    own_session = session is None
+    if own_session:
+        session = get_session()
+    try:
+        rows = session.execute(
+            select(DailyRecord, Member).join(
+                Member, DailyRecord.member_qq == Member.qq, isouter=True
+            )
+        ).all()
+
+        distance: dict[str, float] = defaultdict(float)
+        days: dict[str, set[date]] = defaultdict(set)
+        names: dict[str, str] = {}
+        for rec, member in rows:
+            if bound_only and (member is None or not member.platform):
+                continue
+            qq = rec.member_qq
+            names.setdefault(qq, member.display_name if member else qq)
+            distance[qq] += rec.distance_km or 0.0
+            if is_active_day(rec.distance_km, rec.active_minutes, rec.calories):
+                days[qq].add(rec.record_date)
+
+        totals = [
+            (qq, names[qq], round(km, 2), len(days.get(qq, ())))
+            for qq, km in distance.items()
+            if km > 0
+        ]
+        totals.sort(key=lambda it: (-it[2], -it[3], it[1]))
+        return totals
+    finally:
+        if own_session:
+            session.close()

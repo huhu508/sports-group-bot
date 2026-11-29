@@ -5,7 +5,12 @@ from datetime import date
 from app.models.daily_record import DailyRecord
 from app.models.manual_distance import ManualDistance
 from app.models.member import Member
-from app.services.ranking import compute_range_rankings, format_leaderboards, today_distance_rank
+from app.services.ranking import (
+    compute_range_rankings,
+    format_leaderboards,
+    member_distance_totals,
+    today_distance_rank,
+)
 
 
 def _seed(db_session):
@@ -123,3 +128,28 @@ def test_format_leaderboards_no_single_distance_section():
     # 爬升段与天数排行之间恰好一个空行（删除单次距离段后排版不塌）
     assert "\n\n⛰️ 爬升排行" in text_month
     assert "爬升排行\n🥇 甲  100 m\n\n📅 运动天数排行" in text_month
+
+
+def test_member_distance_totals_excludes_unbound(db_session):
+    _seed(db_session)
+    # 只统计已绑定成员：未绑定的「乙」（截图 5km）不进「总里程」
+    totals = member_distance_totals(db_session)
+    assert [(t[1], t[2], t[3]) for t in totals] == [("甲", 10.0, 1)]
+
+
+def test_member_distance_totals_sums_platforms_dedupes_days(db_session):
+    db_session.add(Member(qq="333", nickname="丙", platform="coros"))
+    d = date(2026, 9, 20)
+    db_session.add(DailyRecord(member_qq="333", record_date=d, platform="coros", distance_km=3.0))
+    db_session.add(DailyRecord(member_qq="333", record_date=d, platform="manual", distance_km=2.0))
+    db_session.add(
+        DailyRecord(
+            member_qq="333", record_date=date(2026, 9, 21), platform="coros", distance_km=4.0
+        )
+    )
+    db_session.commit()
+
+    totals = {t[0]: t for t in member_distance_totals(db_session)}
+    # 同一天多平台的距离累加，但「运动天数」按日期去重只算一天
+    assert totals["333"][2] == 9.0
+    assert totals["333"][3] == 2

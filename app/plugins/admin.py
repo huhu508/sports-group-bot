@@ -18,7 +18,7 @@ from ..models.checkin_log import CheckinLog
 from ..models.group import Group
 from ..models.manual_distance import ManualDistance
 from ..models.member import Member
-from ..services import checkin, cheers, credentials, sync, timeutil
+from ..services import checkin, cheers, credentials, ranking, sync, timeutil
 from ..services.member import get_or_create_member, normalize_nickname
 from ..services.permission import is_superuser
 from ..services.providers import VALID_PLATFORMS, get_provider
@@ -35,9 +35,15 @@ checkin_logs_cmd = on_command("打卡记录", aliases={"截图记录", "打卡�
 delete_checkin_cmd = on_command(
     "删除打卡记录", aliases={"删除指定打卡", "撤销打卡记录"}, priority=5, block=True
 )
+mileage_cmd = on_command(
+    "总里程", aliases={"里程统计", "打卡里程", "累计里程"}, priority=5, block=True
+)
 
 # 管理员查看截图打卡记录时一次最多列出的条数（取最近 N 条，避免刷屏）
 _CHECKIN_LOG_LIMIT = 20
+
+# 「总里程」一次最多列出的成员数，其余只汇总一行，避免成员多时刷屏
+_MILEAGE_SHOW = 20
 
 # 平台展示名（绑定提示 / 状态 / 我的绑定 三处共用）
 _PLATFORM_LABELS = {
@@ -510,6 +516,34 @@ async def handle_delete_checkin(bot: Bot, event: MessageEvent, args: Message = C
     )
 
 
+@mileage_cmd.handle()
+async def handle_mileage(bot: Bot, event: MessageEvent):
+    if not is_superuser(event):
+        await mileage_cmd.finish("仅管理员可执行；普通成员发「打卡」看自己的累计天数")
+    session = get_session()
+    try:
+        totals = ranking.member_distance_totals(session)
+    finally:
+        session.close()
+
+    if not totals:
+        await mileage_cmd.finish("还没有绑定成员的运动明细，先发「同步数据」回填历史后再试")
+
+    lines = ["📏 绑定成员累计里程", "━━━━━━━━━━━━"]
+    for i, (_qq, name, km, days) in enumerate(totals[:_MILEAGE_SHOW], 1):
+        avg = km / days if days else 0.0
+        lines.append(f"{i}. {name}  {km:.2f} km · {days} 天 · 均 {avg:.1f} km")
+    rest = totals[_MILEAGE_SHOW:]
+    if rest:
+        lines.append(f"… 另有 {len(rest)} 人，合计 {sum(t[2] for t in rest):.2f} km")
+    lines.append("━━━━━━━━━━━━")
+    lines.append(f"合计 {len(totals)} 人 · {sum(t[2] for t in totals):.2f} km")
+    # 口径说明：daily_record 受 retention（默认 365 天）清理，超期明细已删，这里不可能给出
+    # 「入群至今」的绝对总量；写清楚避免管理员误以为数据丢了。
+    lines.append("（按已留存明细统计，近 365 天）")
+    await mileage_cmd.finish("\n".join(lines))
+
+
 admin_help_cmd = on_command("管理员命令", aliases={"管理命令"}, priority=5, block=True)
 
 # 需权限命令一览：普通帮助菜单不显式展示这些命令，管理员发「管理员命令」查阅。
@@ -521,6 +555,7 @@ _ADMIN_HELP = (
     "· 刷新昵称 —— 修正历史脏昵称\n"
     "· 打卡记录 QQ —— 查看最近截图打卡明细\n"
     "· 删除打卡记录 QQ 记录号 —— 删除指定截图打卡\n"
+    "· 总里程 —— 绑定成员累计里程 / 天数一览\n"
     "· 添加活动 名称 日期 [时间] 地点 —— 添加跑团活动\n"
     "· 活动列表 [YYYY-MM] —— 查看活动\n"
     "· 删除活动 名称 日期 —— 删除手动活动 / 取消固定活动\n"
