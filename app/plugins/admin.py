@@ -18,7 +18,7 @@ from ..models.checkin_log import CheckinLog
 from ..models.group import Group
 from ..models.manual_distance import ManualDistance
 from ..models.member import Member
-from ..services import checkin, cheers, credentials, ranking, sync, timeutil
+from ..services import admins, checkin, cheers, credentials, ranking, sync, timeutil
 from ..services.member import get_or_create_member, normalize_nickname
 from ..services.permission import is_superuser
 from ..services.providers import VALID_PLATFORMS, get_provider
@@ -38,6 +38,11 @@ delete_checkin_cmd = on_command(
 mileage_cmd = on_command(
     "总里程", aliases={"里程统计", "打卡里程", "累计里程"}, priority=5, block=True
 )
+add_admin_cmd = on_command("添加管理员", aliases={"授权管理员"}, priority=5, block=True)
+del_admin_cmd = on_command(
+    "删除管理员", aliases={"移除管理员", "取消管理员"}, priority=5, block=True
+)
+admin_list_cmd = on_command("管理员列表", aliases={"权限名单"}, priority=5, block=True)
 
 # 管理员查看截图打卡记录时一次最多列出的条数（取最近 N 条，避免刷屏）
 _CHECKIN_LOG_LIMIT = 20
@@ -519,7 +524,7 @@ async def handle_delete_checkin(bot: Bot, event: MessageEvent, args: Message = C
 @mileage_cmd.handle()
 async def handle_mileage(bot: Bot, event: MessageEvent):
     if not is_superuser(event):
-        await mileage_cmd.finish("仅管理员可执行；普通成员发「打卡」看自己的累计天数")
+        await mileage_cmd.finish("「总里程」只有管理员能查；查自己的数据发「今日」就行")
     session = get_session()
     try:
         totals = ranking.member_distance_totals(session)
@@ -563,6 +568,9 @@ _ADMIN_HELP = (
     "· 预览月历 —— 预览下月跑团日历\n"
     "· 月历 YYYY-MM —— 查看任意月跑团日历（2026-10 起）\n"
     "· 补录截图 —— 补录今天群里未记录的截图\n"
+    "· 添加管理员 QQ —— 给对方开管理员权限（立即生效）\n"
+    "· 删除管理员 QQ —— 收回名单里的权限（.env 的超级管理员不受影响）\n"
+    "· 管理员列表 —— 看名单里都有谁\n"
     "· 管理员命令 —— 查看本列表"
 )
 
@@ -572,3 +580,80 @@ async def handle_admin_help(bot: Bot, event: MessageEvent):
     if not is_superuser(event):
         await admin_help_cmd.finish("仅管理员可查看，普通成员发「帮助」看常规命令")
     await admin_help_cmd.finish(_ADMIN_HELP)
+
+
+def _admin_arg(args: Message) -> str:
+    """取「添加管理员」等命令的 QQ 号参数（兼容 @某人：@ 段的 qq 字段，否则取纯文本）。"""
+    for seg in args:
+        if seg.type == "at":
+            qq = str(seg.data.get("qq") or "").strip()
+            if qq:
+                return qq
+    return args.extract_plain_text().strip()
+
+
+@add_admin_cmd.handle()
+async def handle_add_admin(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
+    if not is_superuser(event):
+        await add_admin_cmd.finish("只有管理员能加管理员")
+    qq = _admin_arg(args)
+    if not qq:
+        await add_admin_cmd.finish("用法：添加管理员 QQ号（也可以直接 @ 对方）")
+    if not admins.is_qq(qq):
+        await add_admin_cmd.finish(f"「{qq}」不像 QQ 号，确认后重发一次")
+    name = qq
+    session = get_session()
+    try:
+        member = session.get(Member, qq)
+        if member is not None:
+            name = member.display_name
+    finally:
+        session.close()
+    added = admins.add_admin(qq, added_by=event.get_user_id())
+    if not added:
+        await add_admin_cmd.finish(f"{name}（{qq}）早就是管理员了")
+    logger.info(f"[管理员] {event.get_user_id()} 添加管理员 {qq}")
+    await add_admin_cmd.finish(f"✅ {name}（{qq}）已是管理员，权限立即生效，不用重启")
+
+
+@del_admin_cmd.handle()
+async def handle_del_admin(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
+    if not is_superuser(event):
+        await del_admin_cmd.finish("只有管理员能删管理员")
+    qq = _admin_arg(args)
+    if not qq:
+        await del_admin_cmd.finish("用法：删除管理员 QQ号（也可以直接 @ 对方）")
+    if qq in get_driver().config.superusers:
+        await del_admin_cmd.finish(
+            "ta 是 .env 里的超级管理员，机器人这边删不掉，要移除得改服务器配置"
+        )
+    removed = admins.remove_admin(qq)
+    if not removed:
+        await del_admin_cmd.finish(f"{qq} 不在管理员名单里，发「管理员列表」看看")
+    logger.info(f"[管理员] {event.get_user_id()} 移除管理员 {qq}")
+    await del_admin_cmd.finish(f"✅ 已收回 {qq} 的管理员权限")
+
+
+@admin_list_cmd.handle()
+async def handle_admin_list(bot: Bot, event: MessageEvent):
+    if not is_superuser(event):
+        await admin_list_cmd.finish("仅管理员可查看")
+    su = sorted(get_driver().config.superusers)
+    names: dict[str, str] = {}
+    session = get_session()
+    try:
+        if su:
+            for m in session.execute(select(Member).where(Member.qq.in_(su))).scalars():
+                names[m.qq] = m.display_name
+    finally:
+        session.close()
+    lines = ["🔐 管理员名单", "━━━━━━━━━━━━"]
+    lines.append(f"· 超级管理员（.env，不可删）：{'、'.join(names.get(q, q) for q in su) or '无'}")
+    extra = admins.list_admins()
+    if extra:
+        for row in extra:
+            since = row.created_at.strftime("%m-%d") if row.created_at else ""
+            lines.append(f"· {row.qq}{f'（{since} 加入）' if since else ''}")
+    else:
+        lines.append("· 群里加的管理员：还没有（发「添加管理员 QQ号」）")
+    await admin_list_cmd.finish("\n".join(lines))

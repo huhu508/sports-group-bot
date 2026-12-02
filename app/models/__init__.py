@@ -1,4 +1,5 @@
 from .activity import Activity
+from .admin_user import AdminUser
 from .base import Base
 from .checkin_day import CheckinDay
 from .checkin_log import CheckinLog
@@ -10,6 +11,7 @@ from .member import Member
 
 __all__ = [
     "Activity",
+    "AdminUser",
     "Base",
     "Member",
     "DailyRecord",
