@@ -44,10 +44,10 @@ async def handle_checkin(event: MessageEvent):
     if streak:
         note = cheers.streak_note(streak)
         line = f"· 🔥 连续打卡 {streak} 天"
-        if note:
-            line += f"（{note}）"
         if longest and streak == longest:
             line += "，追平历史最长！"
+        elif note:
+            line += f"（{note}）"
         lines.append(line)
     if longest and streak != longest:
         lines.append(f"· 历史最长连续 {longest} 天")

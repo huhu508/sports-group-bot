@@ -122,13 +122,14 @@ def _format_data(data: dict) -> list:
     return cheers.format_stat_lines(data)
 
 
-def _format_cheer(data: dict, period: str = "") -> str:
-    """把识别结果渲染成鼓励语气回复：开场/结尾按数据上下文选取（集中在 cheers 库）。
+def _format_cheer(data: dict, period: str = "", closer: str | None = "") -> str:
+    """把识别结果渲染成鼓励语气回复（渲染逻辑集中在 cheers 库，便于离线测试）。
 
     period 为截图识别的运动开始时段（「清晨」「晚上」），有距离时开场优先用它称呼。
+    closer 传 None 表示不结尾（数据行之后还有「已记入」「连续打卡」等内容时，
+    再来一句「继续保持」会把一条消息堆成四段）。
     """
-    lines = _format_data(data)
-    return cheers.opener(data, period) + "\n" + "\n".join(lines) + "\n\n" + cheers.closer(data)
+    return cheers.format_reply(data, period, closer=closer)
 
 
 # ---------------------------------------------------------------------------
@@ -412,12 +413,12 @@ async def handle_image(bot: Bot, event: MessageEvent):
         # 「以 App 为准」，避免用户误以为截图又被记了一次、结果「今日」却没变化。
         await image_matcher.finish(
             f"{name}，"
-            + _format_cheer(data, period_str)
-            + "\n\n📌 你已绑定平台，本次截图未计入数据，今日与排行均以 App 同步为准"
+            + _format_cheer(data, period_str, None)
+            + "\n📌 已绑定平台的截图不重复计，今日和排行以 App 同步为准"
         )
     if "distance_km" not in data:
         _forget(img_md5, img_dhash)
-        await image_matcher.finish(f"{name}，" + _format_cheer(data, period_str))
+        await image_matcher.finish(f"{name}，" + _format_cheer(data, period_str, None))
 
     # 「今日群内第 N 名」需全群当天数据齐全：先同步已绑定成员的今日数据（带节流，
     # 10 分钟内复用上次结果），让截图成员的名次与绑定成员同口径——否则会漏掉今天
@@ -530,20 +531,19 @@ async def handle_image(bot: Bot, event: MessageEvent):
 
     reply = (
         f"{name}，"
-        + _format_cheer(data, period_str)
-        + f"\n\n✅ 已记入今日数据：本次 +{data['distance_km']} km，累计 {total} km，发「今日」即可查看"
+        + _format_cheer(data, period_str, None)
+        + f"\n✅ 已记入今日：本次 +{data['distance_km']} km，累计 {total} km（发「今日」看全天）"
     )
     if day_count >= 2:
         note = cheers.multi_session_note(day_count)
         if note:
             reply += f"\n{note}"
-    if streak:
-        note = cheers.streak_note(streak)
-        line = f"🔥 连续打卡 {streak} 天"
-        if note:
-            line += f"（{note}）"
-        reply += f"\n{line}"
-    if today_rank is not None:
+    # 连续打卡 / 今日名次只留一条，避免一条回复堆成四五行。
+    if streak and today_rank is not None:
+        reply += f"\n🔥 连续 {streak} 天 · 今日群内第 {today_rank} 名"
+    elif streak:
+        reply += f"\n🔥 连续打卡 {streak} 天"
+    elif today_rank is not None:
         reply += f"\n🏅 今日群内第 {today_rank} 名"
     # 里程碑彩蛋：AI 一句祝贺，失败降级模板
     for m in milestone_hits:

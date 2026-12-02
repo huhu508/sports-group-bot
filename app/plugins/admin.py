@@ -42,8 +42,9 @@ mileage_cmd = on_command(
 # 管理员查看截图打卡记录时一次最多列出的条数（取最近 N 条，避免刷屏）
 _CHECKIN_LOG_LIMIT = 20
 
-# 「总里程」一次最多列出的成员数，其余只汇总一行，避免成员多时刷屏
-_MILEAGE_SHOW = 20
+# 「总里程」单条消息最多列出的成员数。要求一次给出全部成员，故只在成员极多时截断，
+# 其余照例汇总一行，绝不静默丢人；完整名单见 README 或机器人日志。
+_MILEAGE_SHOW = 100
 
 # 平台展示名（绑定提示 / 状态 / 我的绑定 三处共用）
 _PLATFORM_LABELS = {
@@ -479,7 +480,7 @@ async def handle_checkin_logs(bot: Bot, event: MessageEvent, args: Message = Com
             line += f" {period}"
         line += f"  {lg.distance_km:.2f} km"
         lines.append(line)
-    lines.append(f"发「删除打卡记录 {qq} 记录号」删除指定一条")
+    lines.append(f"删单条：删除打卡记录 {qq} 记录号")
     await checkin_logs_cmd.finish("\n".join(lines))
 
 
@@ -511,8 +512,7 @@ async def handle_delete_checkin(bot: Bot, event: MessageEvent, args: Message = C
         )
     dist, d = result
     await delete_checkin_cmd.finish(
-        f"已删除 QQ {qq} 的记录 #{log_id}（{d.month}月{d.day}日 {dist} km），"
-        "累计里程与当日排行已同步扣回"
+        f"已删除 QQ {qq} 的 #{log_id}（{d.month}月{d.day}日 {dist} km），累计里程和当日排行已同步扣回"
     )
 
 
@@ -527,9 +527,9 @@ async def handle_mileage(bot: Bot, event: MessageEvent):
         session.close()
 
     if not totals:
-        await mileage_cmd.finish("还没有绑定成员的运动明细，先发「同步数据」回填历史后再试")
+        await mileage_cmd.finish("还没有成员的运动明细，先发「同步数据」回填平台历史后再试")
 
-    lines = ["📏 绑定成员累计里程", "━━━━━━━━━━━━"]
+    lines = ["📏 全体成员累计里程", "━━━━━━━━━━━━"]
     for i, (_qq, name, km, days) in enumerate(totals[:_MILEAGE_SHOW], 1):
         avg = km / days if days else 0.0
         lines.append(f"{i}. {name}  {km:.2f} km · {days} 天 · 均 {avg:.1f} km")
@@ -538,9 +538,10 @@ async def handle_mileage(bot: Bot, event: MessageEvent):
         lines.append(f"… 另有 {len(rest)} 人，合计 {sum(t[2] for t in rest):.2f} km")
     lines.append("━━━━━━━━━━━━")
     lines.append(f"合计 {len(totals)} 人 · {sum(t[2] for t in totals):.2f} km")
-    # 口径说明：daily_record 受 retention（默认 365 天）清理，超期明细已删，这里不可能给出
-    # 「入群至今」的绝对总量；写清楚避免管理员误以为数据丢了。
-    lines.append("（按已留存明细统计，近 365 天）")
+    # 口径说明：①daily_record 受 retention（默认 365 天）清理，超期明细已删，这里不可能给出
+    # 「入群至今」的绝对总量；②统计口径含截图打卡成员（无平台绑定也算），同一天多平台距离
+    # 累加、运动天数按日期去重。两处都写清楚，避免管理员误读或误以为数据丢了。
+    lines.append("（全体成员 · 含截图打卡 · 同日多平台累加、天数去重 · 近 365 天留存明细）")
     await mileage_cmd.finish("\n".join(lines))
 
 
@@ -555,7 +556,7 @@ _ADMIN_HELP = (
     "· 刷新昵称 —— 修正历史脏昵称\n"
     "· 打卡记录 QQ —— 查看最近截图打卡明细\n"
     "· 删除打卡记录 QQ 记录号 —— 删除指定截图打卡\n"
-    "· 总里程 —— 绑定成员累计里程 / 天数一览\n"
+    "· 总里程 —— 全体成员累计里程 / 天数一览\n"
     "· 添加活动 名称 日期 [时间] 地点 —— 添加跑团活动\n"
     "· 活动列表 [YYYY-MM] —— 查看活动\n"
     "· 删除活动 名称 日期 —— 删除手动活动 / 取消固定活动\n"

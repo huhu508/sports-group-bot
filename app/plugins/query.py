@@ -29,22 +29,11 @@ def _format_stats(s: DailyStats) -> str:
 def _format_manual(name: str, d: date, rec, total_km: float, week_km: float = 0.0) -> str:
     """未绑定成员：把当日截图记录（platform="manual"）+ 累计里程格式化。
 
-    rec 为 None 表示今日暂无新截图，只展示累计里程并引导发截图。
+    标题标明「截图记录」：未绑定成员的累计/本周来自截图记录，平台绑定成员走另一条路径。
+    正文渲染在 cheers.format_manual_today（放服务层是为了能离线单测）。
     """
-    lines = [f"📅 {d}"]
-    if rec is not None:
-        lines += cheers.format_stat_lines(rec)
-        if rec.activities_count:
-            lines.append(f"🏷️ 今日已记录 {rec.activities_count} 次运动")
-    if week_km:
-        lines.append(f"🗓 本周累计：{week_km} km")
-    if total_km:
-        lines.append(f"📈 累计里程：{total_km} km")
-
-    head = f"{name} 今日运动数据（截图记录）：\n"
-    if rec is None:
-        return head + "\n".join(lines) + "\n（今日暂无新记录，发一张运动截图即可记录）"
-    return head + "\n".join(lines)
+    head = f"{name} 今日运动（截图记录）：\n"
+    return cheers.format_manual_today(head, d, rec, total_km, week_km)
 
 
 def _checkin_badge(qq: str) -> str:
@@ -172,7 +161,8 @@ async def build_today(qq: str, nickname: str, bot=None, gid=None) -> str:
     # 已绑定平台 → 走平台接口同步
     if platform:
         stats = await asyncio.to_thread(sync.sync_daily, qq, platform, today)
-        text = f"{nickname} 今日运动数据：\n{_format_stats(stats)}"
+        # 平台字段标签：接口本身返回平台数据，不再额外标注「截图记录」。
+        text = f"{nickname} 今日运动：\n{_format_stats(stats)}"
         # 「今日群内第 N 名」需全群当天数据齐全（截图 + 绑定成员同口径），
         # 补齐其它绑定成员（带节流）；失败不阻断查询，名次可能略旧。
         try:
@@ -186,10 +176,10 @@ async def build_today(qq: str, nickname: str, bot=None, gid=None) -> str:
 
     if rec is None and (total or 0) <= 0:
         return (
-            "还没开张呢，动起来就有数据啦 💪 试试下面任一方式：\n"
+            "还没开张呢，动起来就有数据 💪\n"
             "① 绑定平台：发「绑定 garmin」（佳明，私聊填账号）或「绑定 coros」（高驰，私密授权链接）\n"
-            "② 其他平台（无开放接口的 App）：直接发运动截图，我会自动识别并记入今日数据和排行\n"
-            "绑定后发「今日」即可查询当日数据"
+            "② 其他平台（没有开放接口的 App）：直接发运动截图，我自动识别并记入今日和排行\n"
+            "绑好后发「今日」就能查"
         )
 
     text = _format_manual(nickname, today, rec, total or 0, week or 0)
@@ -215,10 +205,12 @@ async def handle_query(bot: Bot, event: MessageEvent):
     except (FinishedException, ActionFailed):
         # finish() 正常终止 / 发送超时（NapCat 偶发）会抛此异常，不属于查询失败，直接放行
         raise
-    except KeyError as e:
-        await query_cmd.finish(str(e))
-    except RuntimeError as e:
-        await query_cmd.finish(str(e))
+    except (KeyError, RuntimeError) as e:
+        # 业务异常（未绑定 / 授权过期等）原文是写给开发者看的，直接发群里既晦涩又泄露细节。
+        logger.warning(f"查询失败（业务）: {e}")
+        await query_cmd.finish(
+            "😅 这会儿没查到数据，稍后再发一次「今日」；一直不行就发「帮助」看看"
+        )
     except Exception as e:
         logger.exception(f"查询失败: {e}")
-        await query_cmd.finish(f"查询失败：{e}")
+        await query_cmd.finish("😅 查询的时候出了点小状况，稍后再试一次～")

@@ -130,11 +130,25 @@ def test_format_leaderboards_no_single_distance_section():
     assert "爬升排行\n🥇 甲  100 m\n\n📅 运动天数排行" in text_month
 
 
-def test_member_distance_totals_excludes_unbound(db_session):
+def test_member_distance_totals_includes_unbound_by_default(db_session):
     _seed(db_session)
-    # 只统计已绑定成员：未绑定的「乙」（截图 5km）不进「总里程」
+    # 默认统计全部成员：未绑定的「乙」（截图 5km）也要进「总里程」，按里程降序
     totals = member_distance_totals(db_session)
+    assert [(t[1], t[2], t[3]) for t in totals] == [("甲", 10.0, 1), ("乙", 5.0, 1)]
+
+
+def test_member_distance_totals_bound_only_opt_in(db_session):
+    _seed(db_session)
+    # 显式 bound_only=True 才回到「只算平台绑定成员」的旧口径
+    totals = member_distance_totals(db_session, bound_only=True)
     assert [(t[1], t[2], t[3]) for t in totals] == [("甲", 10.0, 1)]
+
+
+def test_member_distance_totals_member_without_records_excluded(db_session):
+    db_session.add(Member(qq="444", nickname="丁", platform="garmin"))
+    db_session.commit()
+    # 只有绑定/昵称、没有任何运动记录的成员不显示（累计里程为 0）
+    assert member_distance_totals(db_session) == []
 
 
 def test_member_distance_totals_sums_platforms_dedupes_days(db_session):
